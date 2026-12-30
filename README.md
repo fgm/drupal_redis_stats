@@ -52,6 +52,20 @@ go install github.com/fgm/drupal_redis_stats@latest
 - `-q` disables the progress bar used during the database SCAN loop
 
 
+### Redis Cluster
+
+`SCAN` and `DBSIZE` only cover the connected node, not the whole cluster.
+When the command detects Redis Cluster mode (or cannot determine the mode,
+for example because an ACL denies `INFO`), it prints a warning on stderr,
+including with `-q` or `-json`.
+
+To obtain cluster-wide totals, run the command separately against each
+**distinct primary** and sum the per-bin/category counts, sizes and database
+key counts. Use the same prefix on every node and avoid resharding during the
+scans: moving keys can make the combined result incomplete or double-counted.
+Do not include replicas in the sum.
+
+
 ### Impact on the site
 
 The scan walks the database in `SCAN` steps of about 1000 keys,

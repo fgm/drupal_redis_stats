@@ -10,6 +10,9 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
+
+	"github.com/gomodule/redigo/redis"
 
 	"github.com/fgm/drupal_redis_stats/output"
 	"github.com/fgm/drupal_redis_stats/stats"
@@ -59,6 +62,28 @@ func warn(l *log.Logger, cs *stats.CacheStats) {
 	}
 }
 
+// warnCluster describes the scope of a successful scan. SCAN and DBSIZE
+// only describe the connected node when Redis is in cluster mode.
+func warnCluster(l *log.Logger, c redis.Conn) {
+	info, err := redis.String(c.Do("INFO", "cluster"))
+	if err == nil {
+		for line := range strings.Lines(info) {
+			if value, ok := strings.CutPrefix(line, "cluster_enabled:"); ok {
+				switch strings.TrimSpace(value) {
+				case "0":
+					return
+				case "1":
+					l.Print("Redis Cluster detected: this report covers only the connected node, not the whole cluster")
+					return
+				}
+			}
+		}
+	}
+	// INFO may be unavailable (e.g. an ACL allowing only scan commands).
+	// Preserve the report, but don't imply we've verified it is complete.
+	l.Print("could not determine Redis Cluster mode: this report covers only the connected node and may be incomplete")
+}
+
 func main() {
 	var user, pass string
 	var err error
@@ -91,6 +116,7 @@ func main() {
 	if err = cs.Scan(c, stats.ScanCount, 0, verboseWriter); err != nil {
 		log.Fatalf("failed scanning the database: %v", err)
 	}
+	warnCluster(log.Default(), c)
 	warn(log.Default(), &cs)
 
 	if *jsonOutput {

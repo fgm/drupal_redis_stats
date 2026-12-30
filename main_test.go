@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gomodule/redigo/redis"
+
 	"github.com/fgm/drupal_redis_stats/internal/redistest"
 	"github.com/fgm/drupal_redis_stats/stats"
 )
@@ -89,6 +91,50 @@ func TestWarn(t *testing.T) {
 			warn(log.New(&w, "", 0), &test.stats)
 			if actual := w.String(); actual != test.expected {
 				t.Errorf("got %q, expected %q", actual, test.expected)
+			}
+		})
+	}
+}
+
+// infoConn allows only the INFO cluster request used to determine scan scope.
+// The scan itself is exercised separately in the stats integration tests.
+type infoConn struct {
+	redis.Conn
+	t     *testing.T
+	reply any
+	err   error
+}
+
+func (c infoConn) Do(command string, args ...any) (any, error) {
+	c.t.Helper()
+	if command != "INFO" || len(args) != 1 || args[0] != "cluster" {
+		c.t.Fatalf("unexpected command %s %v", command, args)
+	}
+	return c.reply, c.err
+}
+
+func TestWarnCluster(t *testing.T) {
+	const partial = "Redis Cluster detected: this report covers only the connected node, not the whole cluster\n"
+	const unknown = "could not determine Redis Cluster mode: this report covers only the connected node and may be incomplete\n"
+	checks := [...]struct {
+		name     string
+		reply    any
+		err      error
+		expected string
+	}{
+		{"standalone", []byte("# Cluster\r\ncluster_enabled:0\r\n"), nil, ""},
+		{"cluster", []byte("# Cluster\r\ncluster_enabled:1\r\n"), nil, partial},
+		{"cluster LF", "# Cluster\ncluster_enabled:1\n", nil, partial},
+		{"no field", []byte("# Cluster\r\nother_cluster_enabled:0\r\n"), nil, unknown},
+		{"invalid field", []byte("cluster_enabled:2\r\n"), nil, unknown},
+		{"INFO denied", nil, redis.Error("NOPERM this user has no permissions to run INFO"), unknown},
+	}
+	for _, check := range checks {
+		t.Run(check.name, func(t *testing.T) {
+			w := strings.Builder{}
+			warnCluster(log.New(&w, "", 0), infoConn{t: t, reply: check.reply, err: check.err})
+			if actual := w.String(); actual != check.expected {
+				t.Errorf("got %q, expected %q", actual, check.expected)
 			}
 		})
 	}
